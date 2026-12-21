@@ -149,5 +149,84 @@ check('missing csrf 403', r.status === 403);
 await worker.scheduled({}, env, {});
 check('scheduled no-op without graph token', true);
 
+// ---- security: 401 unauthenticated vs 403 forbidden, headers, cookie, lockout ----
+r = await call('/api/dashboard');
+check('unauthenticated api 401', r.status === 401);
+r = await call('/api/pages', { method: 'POST', body: { name: 'X' } });
+check('unauthenticated POST 401 (not 403)', r.status === 401);
+r = await call('/api/dashboard', { cookie: 'sid=deadbeef' });
+check('bad session 401', r.status === 401);
+r = await call('/api/users', emp);
+check('employee admin api 403', r.status === 403);
+r = await call('/api/telegram/status', emp);
+check('employee telegram api 403', r.status === 403);
+{
+  const res = await worker.fetch(new Request('http://localhost/'), env, {});
+  const h = res.headers;
+  check('security headers static', h.get('x-frame-options') === 'DENY' &&
+    h.get('x-content-type-options') === 'nosniff' &&
+    (h.get('content-security-policy') || '').includes("default-src 'self'") &&
+    (h.get('strict-transport-security') || '').includes('max-age=') &&
+    h.get('referrer-policy') === 'no-referrer');
+  const loginRes = await worker.fetch(new Request('http://localhost/api/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'AdminNewPass123' }) }), env, {});
+  const sc = loginRes.headers.get('set-cookie') || '';
+  check('cookie Secure HttpOnly SameSite', /Secure/.test(sc) && /HttpOnly/.test(sc) && /SameSite=Lax/.test(sc));
+}
+for (let i = 0; i < 5; i++) {
+  r = await call('/api/login', { method: 'POST', body: { username: 'nv-b', password: 'sai-mat-khau' } });
+}
+r = await call('/api/login', { method: 'POST', body: { username: 'nv-b', password: empPw['nv-b'] } });
+check('login lockout after 5 fails', r.status === 429);
+
+// ---- Telegram (mock fetch) ----
+const tgCalls = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => {
+  const u = String(url);
+  if (!u.includes('api.telegram.org')) return realFetch(url, opts);
+  const method = u.split('/').pop();
+  const payload = JSON.parse(opts.body || '{}');
+  tgCalls.push({ method, payload });
+  const reply = (result) => new Response(JSON.stringify({ ok: true, result }),
+    { headers: { 'content-type': 'application/json' } });
+  if (method === 'getMe') return reply({ id: 1, username: 'Trang_Thai_Page_bot' });
+  if (method === 'getUpdates') return reply([
+    { message: { text: '/start', chat: { id: 999001, title: 'Nhóm Quản Trị' } } }]);
+  if (method === 'sendMessage') return reply({ message_id: tgCalls.length });
+  return reply({});
+};
+r = await call('/api/telegram/status', admin);
+check('telegram status disconnected', r.status === 200 && r.data.connected === false);
+r = await call('/api/telegram/connect', { ...admin, method: 'POST', body: { token: 'sai-dinh-dang' } });
+check('telegram bad token format 400', r.status === 400);
+const fakeToken = '123456789:AAEfake-token-for-tests-only-1234567890';
+r = await call('/api/telegram/connect', { ...admin, method: 'POST', body: { token: fakeToken } });
+check('telegram connect ok, token not echoed',
+  r.status === 200 && r.data.connected === true && r.data.bot_username === 'Trang_Thai_Page_bot' &&
+  !JSON.stringify(r.data).includes(fakeToken));
+r = await call('/api/telegram/discover-chat', { ...admin, method: 'POST', body: {} });
+check('telegram discover chat', r.status === 200 && r.data.has_chat_id === true && r.data.chat_title === 'Nhóm Quản Trị');
+r = await call('/api/telegram/test', { ...admin, method: 'POST', body: {} });
+check('telegram test message', r.status === 200 &&
+  tgCalls.some((c) => c.method === 'sendMessage' && String(c.payload.chat_id) === '999001'));
+// Dongvan import transition unknown->die + live->die alerts
+tgCalls.length = 0;
+r = await call('/api/check/import-result', { ...admin, method: 'POST',
+  body: { live: '', die: '100000000000001' } });
+check('dongvan die transition alerts telegram', r.status === 200 &&
+  tgCalls.some((c) => c.method === 'sendMessage' && c.payload.text.includes('DIE') &&
+    c.payload.text.includes('Formula Page')));
+// daily summary cron
+tgCalls.length = 0;
+await worker.scheduled({ cron: '0 1 * * *' }, env, {});
+check('daily summary cron sends telegram', tgCalls.some((c) =>
+  c.method === 'sendMessage' && c.payload.text.includes('Tóm tắt Page buổi sáng') &&
+  c.payload.text.includes('Tổng page:')));
+r = await call('/api/telegram/disconnect', { ...admin, method: 'POST', body: {} });
+check('telegram disconnect', r.status === 200 && r.data.connected === false);
+globalThis.fetch = realFetch;
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
