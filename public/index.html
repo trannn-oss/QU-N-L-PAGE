@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quản trị Page — Dự án Traffic</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="login" class="login-wrap hidden">
+  <form id="login-form" class="card login-card">
+    <h1>Quản trị Page</h1>
+    <p class="muted">Đăng nhập bằng username được cấp</p>
+    <label>Username<input name="username" autocomplete="username" required></label>
+    <label>Mật khẩu<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary" type="submit">Đăng nhập</button>
+    <p id="login-error" class="error"></p>
+  </form>
+</div>
+
+<div id="change-pw" class="login-wrap hidden">
+  <form id="change-form" class="card login-card">
+    <h1>Đổi mật khẩu</h1>
+    <p class="muted">Lần đăng nhập đầu tiên, bạn cần đặt mật khẩu mới (tối thiểu 10 ký tự).</p>
+    <label>Mật khẩu hiện tại<input name="current" type="password" autocomplete="current-password" required></label>
+    <label>Mật khẩu mới<input name="next" type="password" autocomplete="new-password" required minlength="10"></label>
+    <button class="primary" type="submit">Đổi mật khẩu</button>
+    <p id="change-error" class="error"></p>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <div class="brand">Quản trị Page <span>Dự án Traffic</span></div>
+    <nav>
+      <button data-tab="dashboard" class="tab active">Tổng quan</button>
+      <button data-tab="pages" class="tab">Danh sách Page</button>
+      <button data-tab="check" class="tab admin-only">Check Live</button>
+      <button data-tab="users" class="tab admin-only">Nhân viên</button>
+    </nav>
+    <div class="userbox"><span id="who"></span><button id="logout">Đăng xuất</button></div>
+  </header>
+
+  <main>
+    <section id="tab-dashboard">
+      <div id="cards" class="cards"></div>
+      <div class="card"><h2>Tiến độ cập nhật hôm nay</h2><div id="daily-progress"></div></div>
+      <div class="grid2">
+        <div class="card"><h2>BM (số khai báo)</h2><div id="bm-table"></div></div>
+        <div class="card"><h2>Theo nhân viên</h2><div id="emp-table"></div></div>
+      </div>
+      <div class="card"><h2>Theo BM (dòng thực tế trong hệ thống)</h2><div id="bm-actual"></div></div>
+      <div class="grid2 admin-only">
+        <div class="card"><h2>Page DIE mới nhất</h2><div id="recent-die"></div></div>
+        <div class="card"><h2>Lịch sử check gần nhất</h2><div id="recent-checks"></div></div>
+      </div>
+      <div class="card admin-only"><h2>Nhật ký hoạt động gần nhất</h2><div id="recent-audit"></div></div>
+    </section>
+
+    <section id="tab-pages" class="hidden">
+      <div class="filters card">
+        <input id="f-q" placeholder="Tìm tên page / Page ID...">
+        <select id="f-bm"><option value="">Tất cả BM</option></select>
+        <select id="f-via"><option value="">Tất cả VIA</option></select>
+        <select id="f-employee" class="admin-only"><option value="">Tất cả nhân viên</option></select>
+        <select id="f-activity"><option value="">Hoạt động</option></select>
+        <select id="f-effectiveness"><option value="">Hiệu quả</option></select>
+        <select id="f-live">
+          <option value="">Sống/Chết</option><option value="live">LIVE</option>
+          <option value="die">DIE</option><option value="unknown">Chưa check</option>
+        </select>
+        <select id="f-sort">
+          <option value="followers">Followers cao → thấp</option>
+          <option value="followers_asc">Followers thấp → cao</option>
+          <option value="name">Tên A–Z</option>
+          <option value="updated">Mới cập nhật</option>
+        </select>
+        <button id="f-apply" class="primary">Lọc</button>
+        <button id="export-csv">Xuất CSV</button>
+        <button id="add-page" class="primary admin-only">+ Thêm Page</button>
+      </div>
+      <div class="filters card quick">
+        <span class="muted">Lọc nhanh:</span>
+        <button data-quick="">Tất cả</button>
+        <button data-quick="unassigned">Chưa gắn nhân viên</button>
+        <button data-quick="unknown">Chưa check live</button>
+        <button data-quick="die">DIE</button>
+        <button data-quick="not_updated_today">Chưa cập nhật hôm nay</button>
+        <button data-quick="updated_today">Đã cập nhật hôm nay</button>
+      </div>
+      <div class="filters card" id="bulk-bar">
+        <strong id="bulk-count">Đã chọn 0 page</strong>
+        <select id="bulk-activity"><option value="">Hoạt động…</option><option>HOẠT ĐỘNG</option><option>DỪNG HOẠT ĐỘNG</option></select>
+        <select id="bulk-effectiveness"><option value="">Hiệu quả…</option><option>CHƯA LÊN</option><option>ĐANG LÊN</option><option>VIRAL</option><option>FLOP</option></select>
+        <select id="bulk-cap"><option value="">Đã cấp…</option><option>ĐÃ CẤP</option><option>CHỜ CẤP</option></select>
+        <input id="bulk-employee" class="admin-only" placeholder="Gán nhân viên (tên)…" list="employee-list">
+        <input id="bulk-via" class="admin-only" placeholder="VIA…">
+        <input id="bulk-bm" class="admin-only" placeholder="BM…">
+        <datalist id="employee-list"></datalist>
+        <button id="bulk-apply" class="primary">Áp dụng hàng loạt</button>
+        <span id="bulk-msg" class="muted"></span>
+      </div>
+      <div class="card">
+        <div class="row-between"><strong id="pages-total"></strong>
+          <div><button id="prev">‹ Trước</button> <span id="page-num"></span> <button id="next">Sau ›</button></div>
+        </div>
+        <div class="table-wrap"><table id="pages-table"></table></div>
+      </div>
+    </section>
+
+    <section id="tab-check" class="hidden">
+      <div class="card">
+        <h2>Check Live bằng Dongvan (tạm thời)</h2>
+        <p class="muted">Dongvan chưa có API công khai nên luồng hiện tại: 1) Xuất danh sách ID, 2) dán vào
+          <a href="https://dongvanfb.net/check_live_uid" target="_blank" rel="noopener">dongvanfb.net/check_live_uid</a>,
+          3) copy kết quả LIVE/DIE dán về đây. Khi bổ sung Graph API token, hệ thống check tự động mỗi 30 phút.</p>
+        <button id="export-ids" class="primary">1. Xuất danh sách ID</button>
+        <span id="export-count" class="muted"></span>
+        <textarea id="export-out" rows="6" readonly placeholder="Danh sách ID sẽ hiện ở đây để copy"></textarea>
+        <div class="grid2">
+          <label>Kết quả LIVE<textarea id="import-live" rows="6" placeholder="Dán cột LIVE từ Dongvan"></textarea></label>
+          <label>Kết quả DIE<textarea id="import-die" rows="6" placeholder="Dán cột DIE từ Dongvan"></textarea></label>
+        </div>
+        <button id="import-result" class="primary">3. Nhập kết quả vào hệ thống</button>
+        <button id="run-graph">Check tự động bằng Graph API (khi đã có token)</button>
+        <p id="check-msg"></p>
+      </div>
+    </section>
+
+    <section id="tab-users" class="hidden">
+      <div class="card"><h2>Tài khoản nhân viên</h2><div id="users-table"></div></div>
+      <div class="card">
+        <h2>Nhập dữ liệu ban đầu (chỉ dùng 1 lần khi mới deploy)</h2>
+        <p class="muted">Chọn file seed.json private và nhập SETUP_TOKEN đã đặt trên server.
+          Hệ thống tạo tài khoản nhân viên + toàn bộ page, mật khẩu tạm hiện 1 lần để bạn phát riêng.</p>
+        <label>SETUP_TOKEN<input id="setup-token" type="password" autocomplete="off"></label>
+        <label>File seed.json<input id="seed-file" type="file" accept="application/json"></label>
+        <button id="import-seed" class="primary">Nhập dữ liệu</button>
+        <pre id="seed-result" class="muted"></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="edit-dialog">
+  <form method="dialog" id="edit-form">
+    <h2 id="edit-title"></h2>
+    <label>Hoạt động<select name="activity">
+      <option>HOẠT ĐỘNG</option><option>DỪNG HOẠT ĐỘNG</option></select></label>
+    <label>Hiệu quả<select name="effectiveness">
+      <option>CHƯA LÊN</option><option>ĐANG LÊN</option><option>VIRAL</option><option>FLOP</option></select></label>
+    <label>Followers<input name="followers" type="number" min="0"></label>
+    <label>Đã cấp FB<select name="cap_fb"><option value="">Chưa cấp</option><option>ĐÃ CẤP</option><option>CHỜ CẤP</option></select></label>
+    <label>Note<textarea name="note" rows="3"></textarea></label>
+    <div class="row-between"><button value="cancel">Hủy</button>
+      <button id="edit-save" class="primary" value="save">Lưu cập nhật</button></div>
+  </form>
+</dialog>
+
+<dialog id="add-dialog">
+  <form method="dialog" id="add-form">
+    <h2>Thêm Page mới</h2>
+    <label>Tên Page *<input name="name" required></label>
+    <div class="grid2">
+      <label>Page ID<input name="page_id" inputmode="numeric"></label>
+      <label>Link ID<input name="link_id" inputmode="numeric"></label>
+      <label>BM<input name="bm"></label>
+      <label>VIA<input name="via"></label>
+      <label>Nhân viên<input name="employee" list="employee-list"></label>
+      <label>Followers<input name="followers" type="number" min="0"></label>
+      <label>Hoạt động<select name="activity"><option>HOẠT ĐỘNG</option><option>DỪNG HOẠT ĐỘNG</option></select></label>
+      <label>Hiệu quả<select name="effectiveness"><option>CHƯA LÊN</option><option>ĐANG LÊN</option><option>VIRAL</option><option>FLOP</option></select></label>
+      <label>Quốc gia<input name="country"></label>
+      <label>Đã cấp FB<select name="cap_fb"><option value="">Chưa cấp</option><option>ĐÃ CẤP</option><option>CHỜ CẤP</option></select></label>
+    </div>
+    <label>Link Page<input name="link" placeholder="https://www.facebook.com/..."></label>
+    <label>Note<textarea name="note" rows="2"></textarea></label>
+    <p id="add-error" class="error"></p>
+    <div class="row-between"><button value="cancel">Hủy</button>
+      <button id="add-save" class="primary" value="save">Thêm Page</button></div>
+  </form>
+</dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>
