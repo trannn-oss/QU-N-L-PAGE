@@ -1,0 +1,18 @@
+name = "quan-ly-page"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "quan-ly-page-db"
+database_id = "REPLACE_WITH_D1_ID"
+
+[triggers]
+crons = ["*/30 * * * *"]
+
+[vars]
+TZ = "Asia/Ho_Chi_Minh"
+ADMIN_USERNAME = "admin"
+# Secrets (wrangler secret put ...): ADMIN_PASSWORD, SETUP_TOKEN,
+# GRAPH_API_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
