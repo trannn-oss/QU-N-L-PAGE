@@ -46,3 +46,9 @@ CREATE TABLE IF NOT EXISTS daily_updates(
 CREATE INDEX IF NOT EXISTS idx_daily_date ON daily_updates(update_date, employee);
 CREATE TABLE IF NOT EXISTS login_attempts(
   key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, until INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_pages_name ON pages(name);
+CREATE INDEX IF NOT EXISTS idx_pages_linkid ON pages(link_id);
+CREATE INDEX IF NOT EXISTS idx_pages_followers ON pages(followers DESC);
+CREATE INDEX IF NOT EXISTS idx_check_time ON check_history(checked_at, result);
+CREATE INDEX IF NOT EXISTS idx_check_page ON check_history(page_pk, checked_at);
