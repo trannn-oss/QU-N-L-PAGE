@@ -5,3 +5,6 @@ data/
 *.db-journal
 initial-passwords.txt
 .DS_Store
+
+.dev.vars
+.wrangler/
