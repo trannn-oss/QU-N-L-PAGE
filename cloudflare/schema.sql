@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS daily_updates(
   update_date TEXT NOT NULL DEFAULT (date('now','+7 hours')),
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE INDEX IF NOT EXISTS idx_daily_date ON daily_updates(update_date, employee);
+CREATE INDEX IF NOT EXISTS idx_daily_page ON daily_updates(page_pk, update_date);
 CREATE TABLE IF NOT EXISTS login_attempts(
   key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, until INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
