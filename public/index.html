@@ -37,6 +37,7 @@
       <button data-tab="pages" class="tab">Danh sách Page</button>
       <button data-tab="check" class="tab admin-only">Check Live</button>
       <button data-tab="users" class="tab admin-only">Nhân viên</button>
+      <button data-tab="telegram" class="tab admin-only">Telegram</button>
     </nav>
     <div class="userbox"><span id="who"></span><button id="logout">Đăng xuất</button></div>
   </header>
@@ -137,6 +138,26 @@
         <label>File seed.json<input id="seed-file" type="file" accept="application/json"></label>
         <button id="import-seed" class="primary">Nhập dữ liệu</button>
         <pre id="seed-result" class="muted"></pre>
+      </div>
+    </section>
+    <section id="tab-telegram" class="hidden">
+      <div class="card">
+        <h2>Kết nối Telegram</h2>
+        <p class="muted">Nhận cảnh báo khi page chết / sống lại và tóm tắt mỗi sáng 8h.
+          Token chỉ lưu phía server, không hiện lại.</p>
+        <p id="tg-status" class="muted">Đang kiểm tra trạng thái…</p>
+        <label>Token bot (từ @BotFather)
+          <input id="tg-token" type="password" autocomplete="off" placeholder="123456789:AA...">
+        </label>
+        <div class="tg-actions">
+          <button id="tg-connect" class="primary">Kết nối bot</button>
+          <button id="tg-discover">Lấy chat_id tự động</button>
+          <button id="tg-test">Gửi tin thử</button>
+          <button id="tg-disconnect">Ngắt kết nối</button>
+        </div>
+        <p class="muted">Trước khi lấy chat_id: mở Telegram, tìm bot của bạn và nhắn <strong>/start</strong>
+          (hoặc thêm bot vào nhóm rồi nhắn /start trong nhóm).</p>
+        <p id="tg-msg"></p>
       </div>
     </section>
   </main>
