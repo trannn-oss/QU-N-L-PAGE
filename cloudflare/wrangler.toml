@@ -9,7 +9,7 @@ database_name = "quan-ly-page-db"
 database_id = "REPLACE_WITH_D1_ID"
 
 [triggers]
-crons = ["*/30 * * * *"]
+crons = ["*/30 * * * *", "0 1 * * *"]
 
 [vars]
 TZ = "Asia/Ho_Chi_Minh"
