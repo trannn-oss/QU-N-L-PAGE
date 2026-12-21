@@ -1,0 +1,11 @@
+{
+  "name": "quan-ly-page-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build-assets": "node scripts/build-assets.mjs",
+    "test": "node tests/worker.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "node scripts/build-assets.mjs && wrangler deploy"
+  }
+}
