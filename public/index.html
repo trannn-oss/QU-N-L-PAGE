@@ -60,7 +60,7 @@
 
     <section id="tab-pages" class="hidden">
       <div class="filters card">
-        <input id="f-q" placeholder="Tìm tên page / Page ID...">
+        <input id="f-q" placeholder="Tìm tên page / Page ID..." autocomplete="off">
         <select id="f-bm"><option value="">Tất cả BM</option></select>
         <select id="f-via"><option value="">Tất cả VIA</option></select>
         <select id="f-employee" class="admin-only"><option value="">Tất cả nhân viên</option></select>
@@ -89,23 +89,39 @@
         <button data-quick="not_updated_today">Chưa cập nhật hôm nay</button>
         <button data-quick="updated_today">Đã cập nhật hôm nay</button>
       </div>
-      <div class="filters card" id="bulk-bar">
-        <strong id="bulk-count">Đã chọn 0 page</strong>
-        <select id="bulk-activity"><option value="">Hoạt động…</option><option>HOẠT ĐỘNG</option><option>DỪNG HOẠT ĐỘNG</option></select>
-        <select id="bulk-effectiveness"><option value="">Hiệu quả…</option><option>CHƯA LÊN</option><option>ĐANG LÊN</option><option>VIRAL</option><option>FLOP</option></select>
-        <select id="bulk-cap"><option value="">Đã cấp…</option><option>ĐÃ CẤP</option><option>CHỜ CẤP</option></select>
-        <input id="bulk-employee" class="admin-only" placeholder="Gán nhân viên (tên)…" list="employee-list">
-        <input id="bulk-via" class="admin-only" placeholder="VIA…">
-        <input id="bulk-bm" class="admin-only" placeholder="BM…">
-        <datalist id="employee-list"></datalist>
-        <button id="bulk-apply" class="primary">Áp dụng hàng loạt</button>
-        <span id="bulk-msg" class="muted"></span>
+      <div class="card" id="bulk-bar">
+        <div class="filters">
+          <strong id="bulk-count">Đã chọn 0 page</strong>
+          <button id="select-filter" title="Chọn mọi page khớp bộ lọc hiện tại, không chỉ trang đang xem">Chọn tất cả theo bộ lọc</button>
+          <button id="bulk-clear">Bỏ chọn</button>
+        </div>
+        <details class="paste-box">
+          <summary>Chọn theo danh sách dán vào (Page ID, link hoặc tên page — mỗi dòng 1 page)</summary>
+          <textarea id="paste-list" rows="5" placeholder="100012345678901&#10;https://www.facebook.com/61550000000000&#10;Tên page chính xác"></textarea>
+          <button id="paste-select" class="primary">Chọn các page này</button>
+          <span id="paste-msg" class="muted"></span>
+        </details>
+        <div class="filters">
+          <select id="bulk-activity"><option value="">Hoạt động…</option><option>HOẠT ĐỘNG</option><option>DỪNG HOẠT ĐỘNG</option></select>
+          <select id="bulk-effectiveness"><option value="">Hiệu quả…</option><option>CHƯA LÊN</option><option>ĐANG LÊN</option><option>VIRAL</option><option>FLOP</option></select>
+          <select id="bulk-cap"><option value="">Đã cấp…</option><option>ĐÃ CẤP</option><option>CHỜ CẤP</option></select>
+          <input id="bulk-employee" class="admin-only" placeholder="Gán nhân viên (tên)…" list="employee-list">
+          <input id="bulk-via" class="admin-only" placeholder="VIA…">
+          <input id="bulk-bm" class="admin-only" placeholder="BM…">
+          <datalist id="employee-list"></datalist>
+        </div>
+        <div class="filters">
+          <button id="bulk-apply" class="primary">Áp dụng cho page đã chọn</button>
+          <button id="bulk-mark">Chỉ đánh dấu "đã cập nhật hôm nay"</button>
+          <span id="bulk-msg" class="muted"></span>
+        </div>
       </div>
       <div class="card">
         <div class="row-between"><strong id="pages-total"></strong>
-          <div><button id="prev">‹ Trước</button> <span id="page-num"></span> <button id="next">Sau ›</button></div>
+          <div><select id="f-limit" class="inline"><option>50</option><option>100</option><option>200</option></select>
+            <button id="prev">‹ Trước</button> <span id="page-num"></span> <button id="next">Sau ›</button></div>
         </div>
-        <div class="table-wrap"><table id="pages-table"></table></div>
+        <div id="pages-table"></div>
       </div>
     </section>
 
@@ -173,6 +189,7 @@
     <label>Followers<input name="followers" type="number" min="0"></label>
     <label>Đã cấp FB<select name="cap_fb"><option value="">Chưa cấp</option><option>ĐÃ CẤP</option><option>CHỜ CẤP</option></select></label>
     <label>Note<textarea name="note" rows="3"></textarea></label>
+    <p id="edit-error" class="error"></p>
     <div class="row-between"><button value="cancel">Hủy</button>
       <button id="edit-save" class="primary" value="save">Lưu cập nhật</button></div>
   </form>
