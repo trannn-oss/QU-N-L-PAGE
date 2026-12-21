@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: quan-ly-page
+    runtime: node
+    plan: starter
+    buildCommand: "true"
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: TZ
+        value: Asia/Ho_Chi_Minh
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SETUP_TOKEN
+        sync: false
+      - key: GRAPH_API_TOKEN
+        sync: false
+      - key: DONGVAN_ENDPOINT
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+    disk:
+      name: page-data
+      mountPath: /var/data
+      sizeGB: 1
