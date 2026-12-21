@@ -1,0 +1,1 @@
+{"description":"He thong quan ly Facebook Page quy mo lon - dang nhap phan quyen, dashboard BM/VIA/nhan vien, check live","engines":{"node":">=22.5"},"name":"page-management-system","private":true,"scripts":{"dev":"node --watch server.js","start":"node server.js","test":"node tests/smoke.mjs"},"type":"commonjs","version":"0.2.0"}
