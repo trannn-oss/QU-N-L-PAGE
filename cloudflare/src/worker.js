@@ -97,6 +97,12 @@ CREATE TABLE IF NOT EXISTS daily_updates(
   update_date TEXT NOT NULL DEFAULT (date('now','+7 hours')),
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE INDEX IF NOT EXISTS idx_daily_date ON daily_updates(update_date, employee);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_pages_name ON pages(name);
+CREATE INDEX IF NOT EXISTS idx_pages_linkid ON pages(link_id);
+CREATE INDEX IF NOT EXISTS idx_pages_followers ON pages(followers DESC);
+CREATE INDEX IF NOT EXISTS idx_check_time ON check_history(checked_at, result);
+CREATE INDEX IF NOT EXISTS idx_check_page ON check_history(page_pk, checked_at);
 CREATE TABLE IF NOT EXISTS login_attempts(
   key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, until INTEGER NOT NULL DEFAULT 0);
 `;
@@ -260,16 +266,84 @@ async function checkGraph(env, ids) {
   return { live, die, followers, source: 'graph' };
 }
 
-async function notifyTelegram(env, changed) {
-  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID || !changed.length) return;
-  const lines = changed.slice(0, 30).map((c) =>
-    `${c.to === 'die' ? '🔴 DIE' : '🟢 LIVE lại'}: ${c.name}` +
-    `${c.employee ? ` · NV: ${c.employee}` : ''}${c.bm ? ` · BM: ${c.bm}` : ''}${c.via ? ` · ${c.via}` : ''}`);
-  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+// ---------- Telegram ----------
+async function getSettings(db) {
+  const rows = await all(db, "SELECT key,value FROM settings WHERE key LIKE 'telegram_%'");
+  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+}
+async function telegramConfig(env) {
+  const st = await getSettings(env.DB);
+  return {
+    token: st.telegram_bot_token || env.TELEGRAM_BOT_TOKEN || '',
+    chatId: st.telegram_chat_id || env.TELEGRAM_CHAT_ID || '',
+    botUsername: st.telegram_bot_username || '',
+    chatTitle: st.telegram_chat_title || '',
+    fromSettings: !!st.telegram_bot_token,
+  };
+}
+async function telegramApi(token, method, payload) {
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID,
-      text: `Cảnh báo trạng thái Page (${changed.length} thay đổi):\n` + lines.join('\n') }),
-  }).catch(() => {});
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.description || `Telegram HTTP ${res.status}`);
+  }
+  return data.result;
+}
+async function sendTelegram(env, text) {
+  try {
+    const cfg = await telegramConfig(env);
+    if (!cfg.token || !cfg.chatId) return false;
+    await telegramApi(cfg.token, 'sendMessage',
+      { chat_id: cfg.chatId, text: String(text).slice(0, 4000) });
+    return true;
+  } catch { return false; } // never break the main request
+}
+const pageLine = (c) => `${c.to === 'die' ? '🔴 DIE' : '🟢 LIVE lại'}: ${c.name}` +
+  `${c.employee ? ` · NV: ${c.employee}` : ''}${c.bm ? ` · BM: ${c.bm}` : ''}${c.via ? ` · ${c.via}` : ''}`;
+async function notifyTelegram(env, changed, sourceLabel = '') {
+  // Alert on live->die, die->live, and unknown->die (newly found dead).
+  const relevant = changed.filter((c) => c.to === 'die' || c.live_status === 'die');
+  if (!relevant.length) return;
+  const lines = relevant.slice(0, 20).map(pageLine);
+  if (relevant.length > 20) lines.push(`… và ${relevant.length - 20} page nữa`);
+  await sendTelegram(env,
+    `Cảnh báo trạng thái Page${sourceLabel ? ` (${sourceLabel})` : ''} — ${relevant.length} thay đổi:\n` +
+    lines.join('\n'));
+}
+async function dailySummaryText(db) {
+  const t = await first(db, `SELECT COUNT(*) pages,
+    SUM(live_status='live') live, SUM(live_status='die') die,
+    SUM(live_status='unknown') unknown_live, SUM(employee='') unassigned FROM pages`);
+  // Pages that transitioned to DIE yesterday (VN): last check yesterday = die,
+  // and the check before it was not die (or none).
+  const dieNew = await first(db, `SELECT COUNT(DISTINCT c.page_pk) c FROM check_history c
+    WHERE c.result='die' AND date(c.checked_at,'+7 hours') = date('now','+7 hours','-1 day')
+    AND NOT EXISTS (SELECT 1 FROM check_history p WHERE p.page_pk=c.page_pk AND p.id<c.id
+      AND p.result='die' AND date(p.checked_at,'+7 hours') >= date('now','+7 hours','-1 day'))`);
+  const staff = await all(db, `SELECT u.name employee, COUNT(p.id) total,
+      COALESCE(SUM(CASE WHEN p.id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM daily_updates d WHERE d.page_pk=p.id
+        AND d.update_date = date('now','+7 hours','-1 day')) THEN 1 ELSE 0 END),0) updated_yesterday
+    FROM users u LEFT JOIN pages p ON p.employee=u.name
+    WHERE u.role='employee' AND u.active=1 GROUP BY u.id ORDER BY u.name`);
+  const notDone = staff.filter((r) => r.total > r.updated_yesterday);
+  const lines = [
+    '☀️ Tóm tắt Page buổi sáng',
+    `Tổng page: ${t.pages} · LIVE: ${t.live || 0} · DIE: ${t.die || 0} · Chưa check: ${t.unknown_live || 0}`,
+    `DIE mới hôm qua: ${dieNew.c}`,
+    `Page chưa gắn nhân viên: ${t.unassigned || 0}`,
+  ];
+  if (notDone.length) {
+    lines.push(`Nhân viên chưa cập nhật đủ hôm qua (${notDone.length}):`);
+    for (const r of notDone.slice(0, 30)) {
+      lines.push(`- ${r.employee}: còn ${r.total - r.updated_yesterday}/${r.total} page`);
+    }
+    if (notDone.length > 30) lines.push(`… và ${notDone.length - 30} người nữa`);
+  } else lines.push('✅ Tất cả nhân viên đã cập nhật đủ hôm qua.');
+  return lines.join('\n');
 }
 
 // ---------- API ----------
@@ -552,7 +626,8 @@ async function api(request, env, url) {
     return json(200, { ok: true, row: await first(db, 'SELECT * FROM pages WHERE id=?', id) });
   }
 
-  if (p === '/api/users' && u.role === 'admin') {
+  if (p === '/api/users') {
+    if (u.role !== 'admin') return json(403, { error: 'Chỉ admin được xem danh sách nhân viên' });
     return json(200, { rows: await all(db,
       'SELECT id,username,name,role,must_change,active FROM users ORDER BY role,name') });
   }
@@ -569,6 +644,70 @@ async function api(request, env, url) {
     return json(200, { temp_password: pw });
   }
 
+  // ---- Telegram (admin only) ----
+  if (p.startsWith('/api/telegram/')) {
+    if (u.role !== 'admin') return json(403, { error: 'Chỉ admin được quản lý Telegram' });
+    const statusOut = async () => {
+      const cfg = await telegramConfig(env);
+      return { connected: !!cfg.token, bot_username: cfg.botUsername || null,
+               has_chat_id: !!cfg.chatId, chat_title: cfg.chatTitle || null };
+    };
+    if (p === '/api/telegram/status' && method === 'GET') return json(200, await statusOut());
+    if (p === '/api/telegram/connect' && method === 'POST') {
+      const body = await readBody(request);
+      const token = esc(body.token).trim();
+      if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) {
+        return json(400, { error: 'Token bot không đúng định dạng (dạng 123456:ABC...)' });
+      }
+      let me;
+      try { me = await telegramApi(token, 'getMe'); }
+      catch (e) { return json(400, { error: `Telegram từ chối token: ${e.message}` }); }
+      await batch(db, [
+        db.prepare("INSERT INTO settings(key,value) VALUES('telegram_bot_token',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(token),
+        db.prepare("INSERT INTO settings(key,value) VALUES('telegram_bot_username',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(me.username || ''),
+      ]);
+      await audit(db, u.username, 'telegram_connect', `@${me.username || ''}`);
+      return json(200, await statusOut());
+    }
+    if (p === '/api/telegram/discover-chat' && method === 'POST') {
+      const cfg = await telegramConfig(env);
+      if (!cfg.token) return json(400, { error: 'Chưa kết nối bot, dán token trước' });
+      let updates;
+      try { updates = await telegramApi(cfg.token, 'getUpdates', { limit: 50 }); }
+      catch (e) { return json(502, { error: `Không lấy được tin nhắn từ Telegram: ${e.message}` }); }
+      const msgs = (updates || []).map((x) => x.message || x.channel_post).filter((m) => m && m.chat);
+      const pick = [...msgs].reverse().find((m) => esc(m.text).startsWith('/start')) || msgs[msgs.length - 1];
+      if (!pick) {
+        return json(400, { error: 'Chưa thấy ai nhắn cho bot. Hãy mở Telegram, nhắn /start cho bot rồi bấm lại.' });
+      }
+      const title = pick.chat.title || [pick.chat.first_name, pick.chat.last_name].filter(Boolean).join(' ') ||
+        pick.chat.username || String(pick.chat.id);
+      await batch(db, [
+        db.prepare("INSERT INTO settings(key,value) VALUES('telegram_chat_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(pick.chat.id)),
+        db.prepare("INSERT INTO settings(key,value) VALUES('telegram_chat_title',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(title),
+      ]);
+      await audit(db, u.username, 'telegram_discover_chat', title);
+      return json(200, await statusOut());
+    }
+    if (p === '/api/telegram/test' && method === 'POST') {
+      const cfg = await telegramConfig(env);
+      if (!cfg.token) return json(400, { error: 'Chưa kết nối bot' });
+      if (!cfg.chatId) return json(400, { error: 'Chưa có chat_id, nhắn /start cho bot rồi bấm Lấy chat_id' });
+      try {
+        await telegramApi(cfg.token, 'sendMessage',
+          { chat_id: cfg.chatId, text: '✅ Tin thử từ hệ thống Quản trị Page. Kết nối Telegram hoạt động.' });
+      } catch (e) { return json(502, { error: `Gửi tin thử thất bại: ${e.message}` }); }
+      await audit(db, u.username, 'telegram_test');
+      return json(200, { ok: true });
+    }
+    if (p === '/api/telegram/disconnect' && method === 'POST') {
+      await run(db, "DELETE FROM settings WHERE key LIKE 'telegram_%'");
+      await audit(db, u.username, 'telegram_disconnect');
+      return json(200, await statusOut());
+    }
+    return json(404, { error: 'Không tìm thấy' });
+  }
+
   // ---- live check ----
   if (p === '/api/check/export-ids') {
     if (u.role !== 'admin') return json(403, { error: 'Không có quyền' });
@@ -582,6 +721,7 @@ async function api(request, env, url) {
     const parse = (v) => Array.isArray(v) ? v : esc(v).split(/[\s,;|]+/).filter(Boolean);
     const out = await applyResults(db, parse(body.live), parse(body.die), 'dongvan-manual');
     await audit(db, u.username, 'check_import', `live=${out.live} die=${out.die}`);
+    await notifyTelegram(env, out.changed, 'Dongvan');
     return json(200, out);
   }
   if ((p === '/api/check/run' || p === '/api/check/graph') && method === 'POST') {
@@ -600,6 +740,7 @@ async function api(request, env, url) {
       const r = await checkGraph(env, ids);
       const out = await applyResults(db, r.live, r.die, r.source, r.followers);
       await audit(db, u.username, 'check_run', `graph live=${out.live} die=${out.die}`);
+      await notifyTelegram(env, out.changed, 'Graph API');
       return json(200, { ...out, checked: Math.min(ids.length, 40) });
     } catch (e) {
       if (e.code === 'GRAPH_NOT_CONFIGURED') {
@@ -635,9 +776,14 @@ export default {
     }
   },
 
-  // Cron every 30 minutes: Graph check oldest pages, Telegram on transitions.
+  // Crons: "*/30 * * * *" Graph check; "0 1 * * *" = 08:00 Asia/Ho_Chi_Minh summary.
   async scheduled(event, env, ctx) {
     await init(env);
+    if (event.cron === '0 1 * * *') {
+      await sendTelegram(env, await dailySummaryText(env.DB));
+      await audit(env.DB, 'cron', 'telegram_daily_summary');
+      return;
+    }
     if (!env.GRAPH_API_TOKEN) return; // no-op until token is configured
     const rows = await all(env.DB, `SELECT page_id,link_id FROM pages
       WHERE page_id<>'' OR link_id<>''
@@ -646,7 +792,6 @@ export default {
     const r = await checkGraph(env, rows.map((x) => x.page_id || x.link_id));
     const out = await applyResults(env.DB, r.live, r.die, 'graph-cron', r.followers);
     await audit(env.DB, 'cron', 'check_run', `graph live=${out.live} die=${out.die}`);
-    // Only alert on real transitions (live->die / die->live), not first checks.
-    await notifyTelegram(env, out.changed.filter((c) => c.live_status !== 'unknown'));
+    await notifyTelegram(env, out.changed, 'Graph API tự động');
   },
 };
