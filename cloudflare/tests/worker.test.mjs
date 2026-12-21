@@ -6,7 +6,11 @@ import worker from '../src/worker.js';
 function mockD1() {
   const db = new DatabaseSync(':memory:');
   const wrap = (stmt, args) => ({
-    bind: (...a) => wrap(stmt, a),
+    // Real D1 rejects >100 bound parameters per query; enforce it here too.
+    bind: (...a) => {
+      if (a.length > 100) throw new Error('D1_ERROR: too many SQL variables');
+      return wrap(stmt, a);
+    },
     all: async () => ({ results: stmt.all(...args) }),
     first: async () => stmt.get(...args) ?? null,
     run: async () => {
@@ -179,6 +183,58 @@ for (let i = 0; i < 5; i++) {
 }
 r = await call('/api/login', { method: 'POST', body: { username: 'nv-b', password: empPw['nv-b'] } });
 check('login lockout after 5 fails', r.status === 429);
+
+// ---- bulk at scale (regression: >100 ids hit D1's bound-parameter limit) ----
+{
+  const ins = env.DB.prepare(`INSERT INTO pages(page_id,name,bm,employee,followers)
+    VALUES(?,?,?,?,?)`);
+  for (let i = 0; i < 300; i++) {
+    await ins.bind(String(200000000000000 + i), `Bulk Page ${i}`, 'BM Bulk',
+      i < 150 ? 'Nhân Viên A' : '', i).run();
+  }
+  const bulkRows = (await env.DB.prepare("SELECT id FROM pages WHERE bm='BM Bulk'").all()).results;
+  r = await call('/api/pages/bulk', { ...admin, method: 'POST',
+    body: { ids: bulkRows.map((x) => x.id), fields: { effectiveness: 'FLOP' } } });
+  check('bulk 300 ids (>100 params)', r.status === 200 && r.data.updated === 300);
+  r = await call('/api/pages/bulk', { ...admin, method: 'POST',
+    body: { filter: { bm: 'BM Bulk', quick: 'unassigned' }, fields: { employee: 'Nhân Viên B' } } });
+  check('bulk by filter assigns employee', r.status === 200 && r.data.updated === 150);
+  r = await call('/api/pages?bm=BM%20Bulk&employee=' + encodeURIComponent('Nhân Viên B'), admin);
+  check('filter bulk applied', r.data.total === 150);
+  r = await call('/api/pages/bulk', { ...admin, method: 'POST',
+    body: { ids: [bulkRows[0].id], fields: { employee: 'Người Không Có' } } });
+  check('bulk rejects unknown employee', r.status === 400);
+  await env.DB.prepare("UPDATE pages SET last_daily_update_at=NULL WHERE bm='BM Bulk'").run();
+  r = await call('/api/pages?quick=not_updated_today&bm=BM%20Bulk', admin);
+  check('not_updated_today includes never-updated pages', r.data.total === 300);
+  r = await call('/api/pages/bulk', { ...admin, method: 'POST',
+    body: { filter: { bm: 'BM Bulk' }, fields: {}, mark_only: true } });
+  check('bulk mark updated today', r.status === 200 && r.data.updated === 300);
+  r = await call('/api/pages?quick=not_updated_today&bm=BM%20Bulk', admin);
+  check('marked pages no longer not-updated', r.data.total === 0);
+  r = await call('/api/pages/bulk', { ...admin, method: 'POST',
+    body: { filter: { bm: 'BM Bulk' }, fields: {}, mark_only: true } });
+  const daily = await env.DB.prepare(`SELECT COUNT(*) c FROM daily_updates d JOIN pages p
+    ON p.id=d.page_pk WHERE p.bm='BM Bulk'`).first();
+  check('daily_updates one row per page per day', daily.c === 300);
+  r = await call('/api/pages/resolve', { ...admin, method: 'POST', body: {
+    text: '200000000000001\nhttps://www.facebook.com/200000000000002\nBulk Page 3\nkhông tồn tại' } });
+  check('resolve by id, link, name', r.status === 200 && r.data.ids.length === 3 && r.data.unmatched_count === 1);
+  r = await call('/api/pages/resolve', { ...emp, method: 'POST', body: {
+    text: '200000000000001\n200000000000200' } });
+  check('employee resolve only own pages', r.data.ids.length === 1 && r.data.unmatched_count === 1);
+  r = await call('/api/pages/bulk', { ...emp, method: 'POST',
+    body: { filter: {}, fields: { effectiveness: 'VIRAL' } } });
+  check('employee filter bulk scoped to own', r.status === 200 &&
+    r.data.updated === (await call('/api/pages?limit=10', emp)).data.total);
+  const allIds = bulkRows.map((_, i) => String(200000000000000 + i));
+  r = await call('/api/check/import-result', { ...admin, method: 'POST',
+    body: { live: allIds.slice(0, 250).join('\n'), die: allIds.slice(250).join('\n') + '\n999' } });
+  check('dongvan import 300 ids set-based', r.status === 200 && r.data.live === 250 &&
+    r.data.die === 50 && r.data.unmatched_count === 1);
+  r = await call(`/api/pages/${bulkRows[0].id}`, { ...admin, method: 'PATCH', body: { followers: 'abc' } });
+  check('patch rejects non-numeric followers', r.status === 400);
+}
 
 // ---- Telegram (mock fetch) ----
 const tgCalls = [];
