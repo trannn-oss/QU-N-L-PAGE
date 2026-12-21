@@ -10,7 +10,13 @@ import { INDEX_HTML, APP_JS, STYLE_CSS } from './assets.js';
 
 const PBKDF2_ITER = 50000;
 const TODAY = "date(last_daily_update_at,'+7 hours') = date('now','+7 hours')";
+const NOT_TODAY = `(last_daily_update_at IS NULL OR NOT (${TODAY}))`;
 const esc = (s) => String(s ?? '');
+// D1 allows max 100 bound params per query: pass id lists as ONE JSON param
+// and expand with json_each, so set-based updates work for thousands of rows.
+const J = (arr) => JSON.stringify(arr);
+const IN_JSON = 'IN (SELECT value FROM json_each(?))';
+const MAX_BULK = 5000;
 
 // ---------- crypto helpers (WebCrypto) ----------
 const enc = new TextEncoder();
@@ -97,6 +103,7 @@ CREATE TABLE IF NOT EXISTS daily_updates(
   update_date TEXT NOT NULL DEFAULT (date('now','+7 hours')),
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE INDEX IF NOT EXISTS idx_daily_date ON daily_updates(update_date, employee);
+CREATE INDEX IF NOT EXISTS idx_daily_page ON daily_updates(page_pk, update_date);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_pages_name ON pages(name);
 CREATE INDEX IF NOT EXISTS idx_pages_linkid ON pages(link_id);
@@ -129,15 +136,17 @@ const audit = (db, username, action, detail = '') =>
   run(db, 'INSERT INTO audit_log(username,action,detail) VALUES(?,?,?)',
     username, action, String(detail).slice(0, 300)).catch(() => {});
 
-async function markDaily(db, pageId, user) {
-  const row = await first(db, 'SELECT employee FROM pages WHERE id=?', pageId);
-  await batch(db, [
-    db.prepare("UPDATE pages SET last_daily_update_at=datetime('now'), last_daily_update_by=? WHERE id=?")
-      .bind(user.username, pageId),
-    db.prepare('INSERT INTO daily_updates(page_pk,username,employee) VALUES(?,?,?)')
-      .bind(pageId, user.username, row ? row.employee : ''),
-  ]);
-}
+// Mark pages as updated today: 2 statements whatever the count. daily_updates
+// keeps one row per page per VN day (fewer D1 row writes on repeated edits).
+const markDailyStmts = (db, idsJson, username) => [
+  db.prepare(`UPDATE pages SET last_daily_update_at=datetime('now'), last_daily_update_by=?
+    WHERE id ${IN_JSON}`).bind(username, idsJson),
+  db.prepare(`INSERT INTO daily_updates(page_pk,username,employee)
+    SELECT p.id, ?, p.employee FROM pages p WHERE p.id ${IN_JSON}
+    AND NOT EXISTS (SELECT 1 FROM daily_updates d WHERE d.page_pk=p.id
+      AND d.update_date=date('now','+7 hours'))`).bind(username, idsJson),
+];
+const markDaily = (db, pageId, user) => db.batch(markDailyStmts(db, J([pageId]), user.username));
 
 // ---------- http helpers ----------
 const SECURITY_HEADERS = {
@@ -220,29 +229,41 @@ async function importSeedData(env, seedData) {
 }
 
 // ---------- live check ----------
+// Set-based: 2 reads + 1 batch regardless of how many IDs (was 1 query per ID,
+// which breaks D1 Free's per-request query limit on a full Dongvan import).
 async function applyResults(db, liveIds, dieIds, source, followers = {}) {
-  let live = 0, die = 0;
-  const changed = [], stmts = [];
-  const apply = async (ids, result) => {
-    for (const raw of ids) {
-      const id = String(raw).trim(); if (!id) continue;
-      const before = await first(db,
-        `SELECT id,live_status,name,employee,bm,via FROM pages WHERE page_id=? OR link_id=? LIMIT 1`, id, id);
-      if (!before) continue;
-      stmts.push(
-        db.prepare(`UPDATE pages SET live_status=?,last_checked_at=datetime('now'),
-          check_source=?,followers=COALESCE(?,followers) WHERE id=?`)
-          .bind(result, source, followers[id] ?? null, before.id),
-        db.prepare('INSERT INTO check_history(page_pk,checked_id,result,source) VALUES(?,?,?,?)')
-          .bind(before.id, id, result, source));
-      if (result === 'live') live++; else die++;
-      if (before.live_status !== result) changed.push({ ...before, to: result });
+  const clean = (ids) => [...new Set(ids.map((x) => String(x).trim()).filter(Boolean))];
+  const L = clean(liveIds), D = clean(dieIds);
+  const match = async (ids) => (ids.length ? all(db,
+    `SELECT p.id,p.live_status,p.name,p.employee,p.bm,p.via,j.value cid
+     FROM json_each(?) j JOIN pages p ON p.page_id=j.value OR p.link_id=j.value`, J(ids)) : []);
+  const liveRows = await match(L), dieRows = await match(D);
+  const byPage = new Map();
+  for (const r of liveRows) byPage.set(r.id, { ...r, to: 'live' });
+  for (const r of dieRows) byPage.set(r.id, { ...r, to: 'die' }); // DIE wins if listed twice
+  const pagesTo = (to) => [...byPage.values()].filter((r) => r.to === to).map((r) => r.id);
+  const lp = pagesTo('live'), dp = pagesTo('die');
+  const stmts = [];
+  for (const [ids, result] of [[lp, 'live'], [dp, 'die']]) {
+    if (!ids.length) continue;
+    const idsJson = J(ids);
+    stmts.push(
+      db.prepare(`UPDATE pages SET live_status=?,last_checked_at=datetime('now'),check_source=?
+        WHERE id ${IN_JSON}`).bind(result, source, idsJson),
+      db.prepare(`INSERT INTO check_history(page_pk,checked_id,result,source)
+        SELECT id, COALESCE(NULLIF(page_id,''),link_id), ?, ? FROM pages WHERE id ${IN_JSON}`)
+        .bind(result, source, idsJson));
+  }
+  for (const r of liveRows) {
+    if (typeof followers[r.cid] === 'number') {
+      stmts.push(db.prepare('UPDATE pages SET followers=? WHERE id=?').bind(followers[r.cid], r.id));
     }
-  };
-  await apply(liveIds, 'live');
-  await apply(dieIds, 'die');
-  await batch(db, stmts);
-  return { live, die, changed };
+  }
+  if (stmts.length) await batch(db, stmts);
+  const matched = new Set([...liveRows, ...dieRows].map((r) => r.cid));
+  const unmatched = [...L, ...D].filter((id) => !matched.has(id));
+  const changed = [...byPage.values()].filter((r) => r.live_status !== r.to);
+  return { live: lp.length, die: dp.length, changed, unmatched };
 }
 
 async function checkGraph(env, ids) {
@@ -476,8 +497,11 @@ async function api(request, env, url) {
   }
 
   if (p === '/api/filters') {
+    // Employees only see values from their own pages.
+    const own = u.role === 'admin' ? '' : 'AND employee=?';
+    const ownArgs = u.role === 'admin' ? [] : [u.name];
     const distinct = async (col) => (await all(db,
-      `SELECT DISTINCT ${col} v FROM pages WHERE ${col}<>'' ORDER BY v`)).map((r) => r.v);
+      `SELECT DISTINCT ${col} v FROM pages WHERE ${col}<>'' ${own} ORDER BY v`, ...ownArgs)).map((r) => r.v);
     return json(200, {
       bm: await distinct('bm'), via: await distinct('via'), employee: await distinct('employee'),
       status: await distinct('status'), activity: await distinct('activity'),
@@ -501,7 +525,7 @@ async function api(request, env, url) {
     if (quick === 'unassigned') where.push("employee=''");
     else if (quick === 'unknown') where.push("live_status='unknown'");
     else if (quick === 'die') where.push("live_status='die'");
-    else if (quick === 'not_updated_today') where.push(`NOT (${TODAY})`);
+    else if (quick === 'not_updated_today') where.push(NOT_TODAY);
     else if (quick === 'updated_today') where.push(`(${TODAY})`);
     return { w: where.length ? `WHERE ${where.join(' AND ')}` : '', args };
   };
@@ -567,41 +591,78 @@ async function api(request, env, url) {
     return json(201, { ok: true, row: await first(db, 'SELECT * FROM pages WHERE id=?', id) });
   }
 
+  // Paste a list (Page ID / link / exact page name, one per line) -> page row ids.
+  if (p === '/api/pages/resolve' && method === 'POST') {
+    const body = await readBody(request);
+    const lines = [...new Set(esc(body.text).split(/\r?\n/).map((s) => s.trim()).filter(Boolean))]
+      .slice(0, MAX_BULK);
+    const fbIds = [], names = [], keyOf = new Map();
+    for (const l of lines) {
+      const m = l.match(/\d{8,}/g);
+      const k = m ? m[m.length - 1] : l;
+      (m ? fbIds : names).push(k); keyOf.set(l, k);
+    }
+    const own = u.role === 'admin' ? '' : 'WHERE p.employee=?';
+    const ownArgs = u.role === 'admin' ? [] : [u.name];
+    const rows = [
+      ...(fbIds.length ? await all(db, `SELECT p.id, j.value k FROM json_each(?) j
+        JOIN pages p ON p.page_id=j.value OR p.link_id=j.value ${own}`, J(fbIds), ...ownArgs) : []),
+      ...(names.length ? await all(db, `SELECT p.id, j.value k FROM json_each(?) j
+        JOIN pages p ON p.name=j.value ${own}`, J(names), ...ownArgs) : []),
+    ];
+    const found = new Set(rows.map((r) => r.k));
+    const unmatched = lines.filter((l) => !found.has(keyOf.get(l)));
+    return json(200, { ids: [...new Set(rows.map((r) => r.id))], lines: lines.length,
+      unmatched_count: unmatched.length, unmatched: unmatched.slice(0, 50) });
+  }
+
+  // Bulk update by explicit ids OR by the current list filter (no 100-row cap).
   if (p === '/api/pages/bulk' && method === 'POST') {
     const body = await readBody(request);
-    const ids = [...new Set((Array.isArray(body.ids) ? body.ids : [])
-      .map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 1000);
-    if (!ids.length) return json(400, { error: 'Chưa chọn page nào' });
     const fields = body.fields && typeof body.fields === 'object' ? body.fields : {};
     const allowed = u.role === 'admin'
       ? ['activity', 'effectiveness', 'cap_fb', 'employee', 'via', 'bm']
       : ['activity', 'effectiveness', 'cap_fb'];
     const sets = [], args = [];
     for (const k of allowed) {
-      if (k in fields && esc(fields[k]) !== '') { sets.push(`${k}=?`); args.push(esc(fields[k]).slice(0, 200)); }
+      const v = esc(fields[k]).trim();
+      if (k in fields && v !== '') { sets.push(`${k}=?`); args.push(v.slice(0, 200)); }
     }
-    if (!sets.length) return json(400, { error: 'Chưa chọn nội dung cập nhật' });
-    sets.push("updated_at=datetime('now')", 'updated_by=?'); args.push(u.username);
-    const placeholders = ids.map(() => '?').join(',');
-    const scopeSql = u.role === 'admin' ? '' : 'AND employee=?';
-    const scopeArgs = u.role === 'admin' ? [] : [u.name];
-    const targets = (await all(db, `SELECT id,employee FROM pages WHERE id IN (${placeholders}) ${scopeSql}`,
-      ...ids, ...scopeArgs));
+    if (!sets.length && !body.mark_only) return json(400, { error: 'Chưa chọn nội dung cập nhật' });
+    const emp = u.role === 'admin' ? esc(fields.employee).trim() : '';
+    if (emp && !await first(db,
+      "SELECT 1 FROM users WHERE name=? AND role='employee' AND active=1", emp)) {
+      return json(400, { error: `Không có nhân viên tên "${emp}". Chọn đúng tên trong danh sách gợi ý.` });
+    }
+    let targets, requested;
+    if (body.filter && typeof body.filter === 'object') {
+      const { w, args: fa } = pageFilter(new URLSearchParams(
+        Object.entries(body.filter).map(([k, v]) => [k, esc(v)])));
+      targets = (await all(db, `SELECT id FROM pages ${w}`, ...fa)).map((r) => r.id);
+      requested = targets.length;
+    } else {
+      const ids = [...new Set((Array.isArray(body.ids) ? body.ids : [])
+        .map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+      if (!ids.length) return json(400, { error: 'Chưa chọn page nào' });
+      if (ids.length > MAX_BULK) return json(400, { error: `Tối đa ${MAX_BULK} page mỗi lần` });
+      const own = u.role === 'admin' ? '' : 'AND employee=?';
+      targets = (await all(db, `SELECT id FROM pages WHERE id ${IN_JSON} ${own}`,
+        J(ids), ...(u.role === 'admin' ? [] : [u.name]))).map((r) => r.id);
+      requested = ids.length;
+    }
     if (targets.length) {
-      const tp = targets.map(() => '?').join(',');
-      const stmts = [db.prepare(`UPDATE pages SET ${sets.join(',')} WHERE id IN (${tp})`)
-        .bind(...args, ...targets.map((t) => t.id))];
-      for (const t of targets) {
-        stmts.push(
-          db.prepare("UPDATE pages SET last_daily_update_at=datetime('now'), last_daily_update_by=? WHERE id=?")
-            .bind(u.username, t.id),
-          db.prepare('INSERT INTO daily_updates(page_pk,username,employee) VALUES(?,?,?)')
-            .bind(t.id, u.username, fields.employee && u.role === 'admin' ? esc(fields.employee) : t.employee));
+      const idsJson = J(targets);
+      const stmts = [];
+      if (sets.length) {
+        stmts.push(db.prepare(`UPDATE pages SET ${sets.join(',')},updated_at=datetime('now'),updated_by=?
+          WHERE id ${IN_JSON}`).bind(...args, u.username, idsJson));
       }
-      await batch(db, stmts);
+      stmts.push(...markDailyStmts(db, idsJson, u.username));
+      await db.batch(stmts); // one round trip, atomic
     }
-    await audit(db, u.username, 'bulk_update', `${targets.length} pages: ${Object.keys(fields).join(',')}`);
-    return json(200, { ok: true, updated: targets.length, skipped: ids.length - targets.length });
+    await audit(db, u.username, body.mark_only && !sets.length ? 'bulk_mark_updated' : 'bulk_update',
+      `${targets.length} pages${sets.length ? `: ${sets.map((s) => s.split('=')[0]).join(',')}` : ''}`);
+    return json(200, { ok: true, updated: targets.length, skipped: requested - targets.length });
   }
 
   const pageMatch = p.match(/^\/api\/pages\/(\d+)$/);
@@ -611,6 +672,10 @@ async function api(request, env, url) {
     if (!row) return json(404, { error: 'Không thấy page' });
     if (u.role !== 'admin' && row.employee !== u.name) return json(403, { error: 'Page không thuộc về bạn' });
     const body = await readBody(request);
+    if ('followers' in body && body.followers !== '' && body.followers != null &&
+        !(Number.isInteger(Number(body.followers)) && Number(body.followers) >= 0)) {
+      return json(400, { error: 'Followers phải là số nguyên ≥ 0' });
+    }
     const allowed = u.role === 'admin'
       ? ['name','bm','via','employee','status','activity','effectiveness','country','cap_fb','note','followers','post_form','post_method','post_time']
       : ['activity','effectiveness','note','cap_fb','followers'];
@@ -722,7 +787,8 @@ async function api(request, env, url) {
     const out = await applyResults(db, parse(body.live), parse(body.die), 'dongvan-manual');
     await audit(db, u.username, 'check_import', `live=${out.live} die=${out.die}`);
     await notifyTelegram(env, out.changed, 'Dongvan');
-    return json(200, out);
+    return json(200, { live: out.live, die: out.die, changed: out.changed.length,
+      unmatched_count: out.unmatched.length, unmatched: out.unmatched.slice(0, 50) });
   }
   if ((p === '/api/check/run' || p === '/api/check/graph') && method === 'POST') {
     if (u.role !== 'admin') return json(403, { error: 'Không có quyền' });
@@ -741,7 +807,8 @@ async function api(request, env, url) {
       const out = await applyResults(db, r.live, r.die, r.source, r.followers);
       await audit(db, u.username, 'check_run', `graph live=${out.live} die=${out.die}`);
       await notifyTelegram(env, out.changed, 'Graph API');
-      return json(200, { ...out, checked: Math.min(ids.length, 40) });
+      return json(200, { live: out.live, die: out.die, changed: out.changed.length,
+        checked: Math.min(ids.length, 40) });
     } catch (e) {
       if (e.code === 'GRAPH_NOT_CONFIGURED') {
         return json(501, { error: 'Chưa cấu hình GRAPH_API_TOKEN (wrangler secret put GRAPH_API_TOKEN).' });
