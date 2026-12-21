@@ -31,7 +31,7 @@ function enterApp() {
   document.querySelectorAll('.admin-only').forEach((el) =>
     el.classList.toggle('hidden', me.role !== 'admin'));
   loadDashboard(); loadFilters(); loadPages();
-  if (me.role === 'admin') loadUsers();
+  if (me.role === 'admin') { loadUsers(); loadTelegram(); }
 }
 
 $('#login-form').addEventListener('submit', async (e) => {
@@ -59,7 +59,7 @@ $('#logout').addEventListener('click', async () => {
 });
 document.querySelectorAll('nav .tab').forEach((b) => b.addEventListener('click', () => {
   document.querySelectorAll('nav .tab').forEach((x) => x.classList.toggle('active', x === b));
-  ['dashboard', 'pages', 'check', 'users'].forEach((t) =>
+  ['dashboard', 'pages', 'check', 'users', 'telegram'].forEach((t) =>
     $(`#tab-${t}`).classList.toggle('hidden', t !== b.dataset.tab));
 }));
 
@@ -260,6 +260,43 @@ $('#import-seed').addEventListener('click', async () => {
       d.passwords.map((x) => `${x.username}\t${x.temp_password}\t${x.name}`).join('\n');
     loadDashboard(); loadFilters(); loadPages(); loadUsers();
   } catch (e) { $('#seed-result').textContent = e.message; }
+});
+
+async function loadTelegram() {
+  try {
+    const s = await api('/api/telegram/status');
+    $('#tg-status').textContent = s.connected
+      ? `Đã kết nối bot @${s.bot_username || '?'}${s.has_chat_id ? ` · Chat: ${s.chat_title || 'đã lưu'}` : ' · Chưa có chat_id'}`
+      : 'Chưa kết nối bot.';
+  } catch (e) { $('#tg-status').textContent = e.message; }
+}
+const tgMsg = (t) => { $('#tg-msg').textContent = t; };
+$('#tg-connect').addEventListener('click', async () => {
+  try {
+    await api('/api/telegram/connect', { method: 'POST',
+      body: JSON.stringify({ token: $('#tg-token').value }) });
+    $('#tg-token').value = '';
+    tgMsg('Kết nối bot thành công. Giờ nhắn /start cho bot rồi bấm Lấy chat_id tự động.');
+    loadTelegram();
+  } catch (e) { tgMsg(e.message); }
+});
+$('#tg-discover').addEventListener('click', async () => {
+  try {
+    const s = await api('/api/telegram/discover-chat', { method: 'POST', body: '{}' });
+    tgMsg(`Đã lưu chat: ${s.chat_title || ''}. Bấm Gửi tin thử để kiểm tra.`);
+    loadTelegram();
+  } catch (e) { tgMsg(e.message); }
+});
+$('#tg-test').addEventListener('click', async () => {
+  try { await api('/api/telegram/test', { method: 'POST', body: '{}' });
+    tgMsg('Đã gửi tin thử, kiểm tra Telegram của bạn.'); }
+  catch (e) { tgMsg(e.message); }
+});
+$('#tg-disconnect').addEventListener('click', async () => {
+  if (!confirm('Ngắt kết nối Telegram? Hệ thống sẽ ngừng gửi cảnh báo.')) return;
+  try { await api('/api/telegram/disconnect', { method: 'POST', body: '{}' });
+    tgMsg('Đã ngắt kết nối Telegram.'); loadTelegram(); }
+  catch (e) { tgMsg(e.message); }
 });
 
 boot();
