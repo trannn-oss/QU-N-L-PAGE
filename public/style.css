@@ -25,10 +25,15 @@ label{display:block;margin-bottom:12px;font-size:14px;color:#c6d0e2}
 .row-between{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
 dialog{background:#161e30;color:#e8ecf4;border:1px solid #33456b;border-radius:12px;width:min(480px,92vw)}
 dialog::backdrop{background:rgba(0,0,0,.6)}
-.progress{display:inline-block;width:110px;height:8px;background:#26324d;border-radius:99px;overflow:hidden;vertical-align:middle;margin-right:8px}
-.progress i{display:block;height:100%;background:#4ade80}
+progress.progress{appearance:none;-webkit-appearance:none;display:inline-block;width:110px;height:8px;border:0;background:#26324d;border-radius:99px;overflow:hidden;vertical-align:middle;margin-right:8px}
+progress.progress::-webkit-progress-bar{background:#26324d;border-radius:99px}
+progress.progress::-webkit-progress-value{background:#4ade80;border-radius:99px}
+progress.progress::-moz-progress-bar{background:#4ade80;border-radius:99px}
 .quick{align-items:center}.quick button{flex:0 1 auto}
-#bulk-bar{align-items:center}#bulk-bar select,#bulk-bar input{flex:1;min-width:130px}
+#bulk-bar .filters{align-items:center;margin-bottom:10px}#bulk-bar select,#bulk-bar input{flex:1;min-width:130px}
+#bulk-bar .filters button{flex:0 1 auto}.paste-box{margin:0 0 10px}.paste-box summary{cursor:pointer;color:#6ab0ff;padding:4px 0}
+.paste-box textarea{margin:8px 0}select.inline{width:auto;margin:0 8px 0 0;padding:6px}
+button:disabled{opacity:.55;cursor:wait}#bulk-count.all{color:#fbbf24}
 td input[type=checkbox],th input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:#2563eb}
 @media(max-width:640px){main{padding:12px}header{gap:10px;padding:10px 12px}nav{order:3;width:100%;overflow-x:auto}
 .filters input,.filters select{min-width:120px}.stat b{font-size:22px}th,td{padding:6px;font-size:13px}}
